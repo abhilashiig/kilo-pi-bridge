@@ -8,7 +8,7 @@ A **Pi** agent for Kilo Code (7.x) that hands each task, with its attached files
 Needs Kilo Code 7.x in VS Code, Node, and pi on `PATH` with your models set up (`pi --list-models`).
 
 ```sh
-git clone <this repo> ~/Projects/kilo-pi-bridge
+git clone https://github.com/abhilashiig/kilo-pi-bridge.git ~/Projects/kilo-pi-bridge
 ~/Projects/kilo-pi-bridge/install.sh
 ```
 
