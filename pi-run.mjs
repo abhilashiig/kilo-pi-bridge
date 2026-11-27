@@ -102,7 +102,9 @@ async function main() {
     switch (ev.type) {
       case "message_update":
         if (u?.type === "text_delta") { process.stdout.write(u.delta); midLine = !u.delta.endsWith("\n"); }
-        else if (u?.type === "thinking_start") line("· thinking…");
+        else if (u?.type === "thinking_start") { line("· thinking"); process.stdout.write("  "); midLine = true; }
+        else if (u?.type === "thinking_delta") { process.stdout.write(u.delta.replace(/\n/g, "\n  ")); midLine = true; }
+        else if (u?.type === "thinking_end" && midLine) { process.stdout.write("\n"); midLine = false; }
         break;
       case "message_end":
         if (ev.message?.role === "assistant" && ["error", "aborted"].includes(ev.message.stopReason)) {
