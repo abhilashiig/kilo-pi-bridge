@@ -1,27 +1,75 @@
 # kilo-pi-bridge
 
-Makes the [pi](https://github.com/earendil-works/pi) CLI a model provider in Kilo Code (7.x). Pick
-**Pi › &lt;model&gt;** in Kilo's model picker and every message, with its attached files and images, goes to pi.
-pi's thinking, steps and reply stream back as Kilo's own reply.
+Use the [pi](https://github.com/earendil-works/pi) coding agent from inside VS Code, through Kilo Code's chat.
 
-- **Conversation:** each Kilo chat is its own pi session, so pi remembers earlier messages.
-- **Thinking level:** Kilo's variant picker sets pi's `--thinking`.
-- **Usage:** Kilo's token and cost stats show everything pi used for the task, summed across pi's requests.
-  The context bar shows that sum too, so it fills faster than pi's real context; pi compacts on its own.
-- **Speed:** Kilo's t/s counts the whole task, including pi's command runs. The last line of each reply,
-  e.g. `pi · 4 requests · 41.3 t/s`, is pi's real decode speed.
+## Why
+
+pi is a capable coding agent, but it only runs in a terminal. Kilo Code has a good VS Code chat (attachments,
+images, history, a model picker) but you may prefer pi's agent. This plugin joins the two: you chat in
+Kilo, pi does the work, and Kilo's own model isn't involved at all.
+
+## What it does
+
+The plugin adds a **Pi** provider to Kilo. Every model pi knows appears in Kilo's model picker as
+**Pi · &lt;model&gt;**. When one of them is selected:
+
+- **Your message goes to pi as you typed it,** with attached files and images. Pasted images are saved to a
+  temporary folder and passed as files.
+- **pi's work streams live as Kilo's reply.** Thinking and each step (`▶ read: …`, `▶ bash: …` with the
+  output's last lines) appear in Kilo's Reasoning block, and pi's answer appears as the message.
+- **pi remembers the conversation.** Each Kilo chat is its own pi session, so follow-ups work.
+- **Kilo's thinking picker sets pi's thinking level** (off, minimal, low, medium, high, xhigh).
+- **Kilo's token and cost stats show what pi used,** summed over every request pi made for the task.
+  Prices come from pi's model config.
+- **Each reply ends with pi's real decode speed,** e.g. `pi · 4 requests · 41.3 t/s`.
+- **Kilo's stop button stops pi.**
+
+pi edits files and runs commands itself, using its own tools and rules (it reads the project's `AGENTS.md`).
+Kilo's agents, tools and approval settings don't apply to it.
+
+## Requirements
+
+- VS Code with Kilo Code 7.x
+- pi installed and on `PATH`, with at least one model set up: `pi --list-models` should list it
 
 ## Install
-
-Needs Kilo Code 7.x in VS Code and pi on `PATH` with your models set up (`pi --list-models`).
 
 ```sh
 git clone https://github.com/abhilashiig/kilo-pi-bridge.git ~/Projects/kilo-pi-bridge
 ~/Projects/kilo-pi-bridge/install.sh
 ```
 
-Reload VS Code. The Pi models are read from pi when Kilo starts, so reload after adding models to pi.
+The script links `plugin/pi-bridge.ts` into `~/.config/kilo/plugin/`. Then reload VS Code
+(**Developer: Reload Window**).
+
+To update: `git pull`, then reload VS Code. To uninstall: `unlink ~/.config/kilo/plugin/pi-bridge.ts`.
+
+## Use
+
+1. Open Kilo's model picker and search **Pi ·**.
+2. Pick a model, e.g. **Pi · Qwen3.8 Flash(blazux-vLLM)**. The agent (Code, Ask…) doesn't matter.
+3. Chat as usual.
+
+## Good to know
+
+- **Context bar:** it shows the task's summed usage, so it fills faster than pi's real context. pi compacts
+  its own context when needed.
+- **Kilo's t/s:** Kilo counts the whole task, including time pi spends running commands, so its figure is
+  low on long tasks. Use the speed on the reply's last line instead.
+- **New pi models** show up after a VS Code reload. The list is read from pi when Kilo starts.
+- **Chat titles** come from the first line of your message, so pi isn't run just to name a chat.
+
+## How it works
+
+The plugin runs a small OpenAI-compatible server on a random local port inside Kilo and registers it as the
+Pi provider. For each chat request, it starts `pi --mode json` with the selected model, the Kilo session ID
+as pi's session, and your message and files. It then translates pi's event stream into a streamed chat
+reply, adding the summed usage at the end.
 
 ## Check
 
-`./check.sh` runs Kilo's CLI against a fake pi and checks the streamed reply, usage and session link.
+```sh
+./check.sh
+```
+
+Runs Kilo's CLI against a fake pi and checks the streamed reply, the summed usage and the session link.
