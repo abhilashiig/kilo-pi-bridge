@@ -1,12 +1,50 @@
-// Passes the latest message, Kilo's current model and the message's files/images to pi-run,
-// and gives pi-run commands a long timeout so pi isn't cut off mid-task.
+// Makes pi a model provider in Kilo: picking "Pi › <model>" sends each message, with its attachments, to the
+// pi CLI and streams pi's thinking, steps and reply back as Kilo's own reply, with pi's summed token usage.
+// Each Kilo chat maps to its own pi session, so pi keeps the conversation.
 import type { Plugin } from "@kilocode/plugin"
-import { mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { execFile, spawn } from "node:child_process"
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
 
-const sessions = new Map<string, { model?: string; files: string[]; task: string }>()
+type PiModel = {
+  provider: string; id: string; name: string; context: number; output: number
+  thinking: boolean; images: boolean; cost: { input: number; output: number; cacheRead: number }
+}
+
+const PROVIDER = "pi"
+const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"]
+// Kilo's housekeeping agents: answered here, never sent to pi.
+const UTILITY = new Set(["title", "summary", "compaction"])
+
+const sessions = new Map<string, { task: string; files: string[] }>()
+
+function size(s: string) {
+  const m = s.match(/^([\d.]+)([KM]?)$/)
+  return m ? Math.round(+m[1] * (m[2] === "M" ? 1e6 : m[2] === "K" ? 1e3 : 1)) : 0
+}
+
+async function listModels(): Promise<PiModel[]> {
+  const { stdout } = await promisify(execFile)("pi", ["--list-models"], { encoding: "utf8" })
+  let config: any = {}
+  try { config = JSON.parse(readFileSync(join(homedir(), ".pi/agent/models.json"), "utf8")) } catch {}
+  return stdout.split("\n").slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length >= 6).map(
+    ([provider, id, ctx, out, thinking, images]) => {
+      const c = config.providers?.[provider]?.models?.find((m: any) => m.id === id) ?? {}
+      return {
+        provider, id, name: c.name ?? id,
+        context: c.contextWindow ?? size(ctx), output: c.maxTokens ?? size(out),
+        thinking: thinking === "yes", images: images === "yes",
+        cost: { input: c.cost?.input ?? 0, output: c.cost?.output ?? 0, cacheRead: c.cost?.cacheRead ?? 0 },
+      }
+    },
+  )
+}
+
+// Kilo model key: the plain id, or provider/id when two pi providers share an id.
+const keyOf = (m: PiModel, all: PiModel[]) => (all.filter((o) => o.id === m.id).length > 1 ? `${m.provider}/${m.id}` : m.id)
 
 function toPath(url: string, mime: string, name: string | undefined, dir: () => string): string | undefined {
   if (url.startsWith("file://")) return fileURLToPath(url)
@@ -18,36 +56,205 @@ function toPath(url: string, mime: string, name: string | undefined, dir: () => 
   return file
 }
 
-export const PiBridge: Plugin = async () => ({
-  "chat.message": async (input, output) => {
-    let tmp: string | undefined
-    const dir = () => (tmp ??= mkdtempSync(join(tmpdir(), "pi-bridge-")))
-    const files = output.parts
-      .filter((p: any) => p.type === "file")
-      .map((p: any) => toPath(p.url, p.mime ?? "", p.filename, dir))
-      .filter((p): p is string => !!p)
-    const model = input.model ? `${input.model.providerID}/${input.model.modelID}` : sessions.get(input.sessionID)?.model
-    // What the user typed, without the file contents Kilo inlines for @-mentions (pi gets those files itself).
-    const task = output.parts
-      .filter((p: any) => p.type === "text" && !p.synthetic && !p.ignored)
-      .map((p: any) => p.text)
-      .join("\n")
-    sessions.set(input.sessionID, { model, files, task })
-  },
-  // The Pi agent only runs one command, so its own model needn't reason.
-  "chat.params": async (input, output) => {
-    if (input.agent === "pi") output.options.reasoning = { effort: "none" }
-  },
-  "shell.env": async (input, output) => {
-    const s = input.sessionID ? sessions.get(input.sessionID) : undefined
-    if (!s) return
-    if (s.model) output.env.PI_KILO_MODEL = s.model
-    output.env.PI_KILO_FILES = s.files.join("\n")
-    output.env.PI_KILO_TASK = s.task
-  },
-  "tool.execute.before": async (input, output) => {
-    if (input.tool === "bash" && String(output.args?.command ?? "").includes("pi-run.mjs")) {
-      output.args.timeout = 60 * 60 * 1000 // ponytail: 1 h cap per pi run; raise if tasks run longer
+const short = (s: unknown, n = 160) => {
+  const t = String(s ?? "").replace(/\s+/g, " ").trim()
+  return t.length > n ? t.slice(0, n) + "…" : t
+}
+const resultText = (r: any) => (r?.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n")
+
+/** Turns pi's JSON events into Kilo reasoning/content text and tallies usage and decode speed. */
+function translator(now = () => Date.now()) {
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  let requests = 0, decodeMs = 0, decodeTokens = 0, firstDelta = 0
+  let failed = ""
+  const step = (ev: any): { reasoning?: string; content?: string } => {
+    const u = ev.assistantMessageEvent
+    switch (ev.type) {
+      case "message_update":
+        if (u?.type?.endsWith("_delta") && !firstDelta) firstDelta = now()
+        if (u?.type === "text_delta") return { content: u.delta }
+        if (u?.type === "thinking_delta") return { reasoning: u.delta }
+        return {}
+      case "message_end": {
+        const m = ev.message
+        if (m?.role !== "assistant") return {}
+        requests++
+        const us = m.usage ?? {}
+        usage.input += us.input ?? 0; usage.output += us.output ?? 0
+        usage.cacheRead += us.cacheRead ?? 0; usage.cacheWrite += us.cacheWrite ?? 0
+        if (firstDelta && us.output) { decodeMs += now() - firstDelta; decodeTokens += us.output }
+        firstDelta = 0
+        if (m.stopReason === "error" || m.stopReason === "aborted") {
+          failed = m.errorMessage ?? m.stopReason
+          return { content: `\n\n**pi ${m.stopReason}:** ${failed}` }
+        }
+        return {}
+      }
+      case "tool_execution_start": {
+        const a = ev.args ?? {}
+        const target = a.command ?? a.path ?? a.file_path ?? a.pattern ?? a.query
+        return { reasoning: `\n\n▶ ${ev.toolName}${target ? ": " + short(target) : ""}\n` }
+      }
+      case "tool_execution_end": {
+        const text = resultText(ev.result)
+        if (ev.isError) return { reasoning: `  ✗ ${short(text, 400)}\n` }
+        if (ev.toolName === "bash" && text.trim()) {
+          const lines = text.trimEnd().split("\n")
+          return { reasoning: lines.slice(-15).map((l) => "  " + l).join("\n") + "\n" }
+        }
+        return {}
+      }
+      case "auto_retry_start": return { reasoning: `\n· retrying (attempt ${ev.attempt}/${ev.maxAttempts}): ${short(ev.errorMessage)}\n` }
+      case "compaction_start": return { reasoning: "\n· compacting context…\n" }
+      default: return {}
     }
-  },
-})
+  }
+  const footer = () => {
+    const speed = decodeMs > 0 ? ` · ${(decodeTokens * 1000 / decodeMs).toFixed(1)} t/s` : ""
+    return requests ? `\n\n_pi · ${requests} request${requests === 1 ? "" : "s"}${speed}_` : ""
+  }
+  // Summed over the whole task, so Kilo's totals and cost match what pi used.
+  const openaiUsage = () => ({
+    prompt_tokens: usage.input + usage.cacheRead + usage.cacheWrite,
+    completion_tokens: usage.output,
+    total_tokens: usage.input + usage.cacheRead + usage.cacheWrite + usage.output,
+    prompt_tokens_details: { cached_tokens: usage.cacheRead },
+  })
+  return { step, footer, openaiUsage, failed: () => failed }
+}
+
+function sse(model: string, run: (send: (delta: object) => void) => Promise<object | undefined>, signal: AbortSignal) {
+  const enc = new TextEncoder()
+  const id = "chatcmpl-pi-" + Date.now()
+  return new Response(new ReadableStream({
+    async start(ctrl) {
+      const write = (s: string) => { try { ctrl.enqueue(enc.encode(s)) } catch {} }
+      const chunk = (delta: object, finish: string | null = null, usage?: object) =>
+        write(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model,
+          choices: [{ index: 0, delta, finish_reason: finish }], ...(usage ? { usage } : {}) })}\n\n`)
+      const ping = setInterval(() => write(": ping\n\n"), 10_000) // keeps the stream alive while pi runs a long command
+      chunk({ role: "assistant", content: "" })
+      try {
+        const usage = await run((d) => chunk(d))
+        chunk({}, "stop", usage)
+      } catch (e: any) {
+        chunk({ content: `\n\n**pi bridge error:** ${e?.message ?? e}` })
+        chunk({}, "stop")
+      }
+      clearInterval(ping)
+      write("data: [DONE]\n\n")
+      if (!signal.aborted) ctrl.close()
+    },
+  }), { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } })
+}
+
+function runPi(m: PiModel, sessionID: string, task: string, files: string[], thinking: string | undefined,
+  cwd: string, signal: AbortSignal, send: (d: object) => void) {
+  return new Promise<object>((resolve, reject) => {
+    const attach = files.filter((f) => existsSync(f) && statSync(f).isFile())
+    if (!task) task = attach.length ? "See the attached file(s)." : "Hello"
+    if (task.startsWith("@")) task = "Task: " + task // pi would read a leading @ as a file
+    const args = ["--mode", "json", "--provider", m.provider, "--model", m.id, "--session-id", sessionID]
+    if (thinking) args.push("--thinking", thinking)
+    args.push("--", ...attach.map((f) => "@" + f), task)
+    const child = spawn("pi", args, { cwd, stdio: ["ignore", "pipe", "pipe"] })
+    signal.addEventListener("abort", () => child.kill("SIGTERM"))
+    const t = translator()
+    let stderr = ""
+    child.stderr.setEncoding("utf8").on("data", (s) => { stderr = (stderr + s).slice(-2000) })
+    // JSONL framed on LF only (pi's docs: readline also splits on U+2028/9, which is wrong here).
+    let buf = ""
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      buf += chunk
+      let i
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const rec = buf.slice(0, i).replace(/\r$/, "")
+        buf = buf.slice(i + 1)
+        if (!rec) continue
+        let ev
+        try { ev = JSON.parse(rec) } catch { continue }
+        const out = t.step(ev)
+        if (out.reasoning) send({ reasoning_content: out.reasoning })
+        if (out.content) send({ content: out.content })
+      }
+    })
+    child.on("error", (e) => reject(new Error(`couldn't start pi: ${e.message}`)))
+    child.on("close", (code) => {
+      if (code && !signal.aborted) send({ content: `\n\n**pi exited with code ${code}.** ${short(stderr, 1500)}` })
+      send({ content: t.footer() })
+      resolve(t.openaiUsage())
+    })
+  })
+}
+
+export const PiBridge: Plugin = async ({ directory }) => {
+  let models: PiModel[] = []
+  try { models = await listModels() } catch {}
+  const byKey = new Map(models.map((m) => [keyOf(m, models), m]))
+
+  // ponytail: one server per Kilo instance on a random port; Bun.serve is fine since Kilo runs plugins in Bun.
+  const server = (globalThis as any).Bun.serve({
+    hostname: "127.0.0.1", port: 0, idleTimeout: 0,
+    async fetch(req: Request) {
+      const path = new URL(req.url).pathname
+      if (path.endsWith("/models")) return Response.json({ object: "list", data: [...byKey.keys()].map((id) => ({ id, object: "model" })) })
+      if (!path.endsWith("/chat/completions")) return new Response("not found", { status: 404 })
+      const body: any = await req.json()
+      const session = req.headers.get("x-pi-session") ?? ""
+      const agent = req.headers.get("x-pi-agent") ?? ""
+      const s = sessions.get(session)
+      const m = byKey.get(body.model)
+      if (!s || !m || UTILITY.has(agent)) {
+        // Titles and summaries: the first line of the message is enough, and costs nothing.
+        const text = !m ? `Model "${body.model}" isn't available in pi.` : short((s?.task ?? "").split("\n")[0], 60) || "pi"
+        return sse(body.model, async (send) => { send({ content: text }); return undefined }, req.signal)
+      }
+      const effort = body.reasoning_effort === "none" ? "off" : body.reasoning_effort
+      return sse(body.model, (send) => runPi(m, session, s.task, s.files,
+        LEVELS.includes(effort) ? effort : undefined, directory, req.signal, send), req.signal)
+    },
+  })
+  server.unref?.()
+
+  return {
+    config: async (cfg: any) => {
+      if (!models.length) return
+      cfg.provider ??= {}
+      cfg.provider[PROVIDER] = {
+        name: "Pi",
+        npm: "@ai-sdk/openai-compatible",
+        options: { baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: "pi", timeout: false },
+        models: Object.fromEntries(models.map((m) => [keyOf(m, models), {
+          name: m.name,
+          attachment: m.images,
+          reasoning: m.thinking,
+          tool_call: false,
+          limit: { context: m.context, output: m.output },
+          cost: { input: m.cost.input, output: m.cost.output, cache_read: m.cost.cacheRead },
+          modalities: { input: m.images ? ["text", "image"] : ["text"], output: ["text"] },
+          ...(m.thinking ? { variants: Object.fromEntries(LEVELS.map((l) => [l, { reasoningEffort: l }])) } : {}),
+        }])),
+      }
+    },
+    "chat.message": async (input, output) => {
+      let tmp: string | undefined
+      const dir = () => (tmp ??= mkdtempSync(join(tmpdir(), "pi-bridge-")))
+      const files = output.parts
+        .filter((p: any) => p.type === "file")
+        .map((p: any) => toPath(p.url, p.mime ?? "", p.filename, dir))
+        .filter((p): p is string => !!p)
+      // What the user typed, without the file contents Kilo inlines for @-mentions (pi reads those files itself).
+      const task = output.parts
+        .filter((p: any) => p.type === "text" && !p.synthetic && !p.ignored)
+        .map((p: any) => p.text)
+        .join("\n")
+        .trim()
+      sessions.set(input.sessionID, { task, files })
+    },
+    "chat.headers": async (input, output) => {
+      if (input.model.providerID !== PROVIDER) return
+      output.headers["x-pi-session"] = input.sessionID
+      output.headers["x-pi-agent"] = input.agent
+    },
+  }
+}
