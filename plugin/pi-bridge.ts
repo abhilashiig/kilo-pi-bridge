@@ -67,17 +67,32 @@ function translator(now = () => Date.now()) {
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   let requests = 0, decodeMs = 0, decodeTokens = 0, firstDelta = 0
   let failed = ""
+  // Kilo keeps all reply text in one block, placed where text first appeared. So a message's text is held
+  // until pi either calls a tool (it was commentary: show it with the steps) or finishes (it's the answer).
+  let pending = "", toolInMessage = false
   const step = (ev: any): { reasoning?: string; content?: string } => {
     const u = ev.assistantMessageEvent
     switch (ev.type) {
       case "message_update":
         if (u?.type?.endsWith("_delta") && !firstDelta) firstDelta = now()
-        if (u?.type === "text_delta") return { content: u.delta }
+        if (u?.type === "text_delta") {
+          if (toolInMessage) return { reasoning: u.delta }
+          pending += u.delta
+          return {}
+        }
         if (u?.type === "thinking_delta") return { reasoning: u.delta }
+        if (u?.type === "toolcall_start" && !toolInMessage) {
+          toolInMessage = true
+          const text = pending
+          pending = ""
+          return text ? { reasoning: "\n\n" + text } : {}
+        }
         return {}
       case "message_end": {
         const m = ev.message
         if (m?.role !== "assistant") return {}
+        const text = pending, commentary = toolInMessage || m.stopReason === "toolUse"
+        pending = ""; toolInMessage = false
         requests++
         const us = m.usage ?? {}
         usage.input += us.input ?? 0; usage.output += us.output ?? 0
@@ -86,9 +101,10 @@ function translator(now = () => Date.now()) {
         firstDelta = 0
         if (m.stopReason === "error" || m.stopReason === "aborted") {
           failed = m.errorMessage ?? m.stopReason
-          return { content: `\n\n**pi ${m.stopReason}:** ${failed}` }
+          return { content: `${text}\n\n**pi ${m.stopReason}:** ${failed}` }
         }
-        return {}
+        if (!text) return {}
+        return commentary ? { reasoning: "\n\n" + text } : { content: text }
       }
       case "tool_execution_start": {
         const a = ev.args ?? {}
