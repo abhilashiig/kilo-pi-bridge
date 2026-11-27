@@ -244,7 +244,8 @@ export const PiBridge: Plugin = async ({ directory }) => {
         options: { baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: "pi", timeout: false },
         models: Object.fromEntries(models.map((m) => [keyOf(m, models), {
           // "Pi · " keeps them findable and distinct from the same models under their own provider.
-          name: `Pi · ${m.name}`,
+          // With more than one pi provider, the provider is named too, e.g. "Pi · Qwen3.6 35B-A3B (openrouter)".
+          name: `Pi · ${m.name}` + (new Set(models.map((o) => o.provider)).size > 1 ? ` (${m.provider})` : ""),
           attachment: m.images,
           reasoning: m.thinking,
           // pi brings its own tools and ignores Kilo's; true avoids Kilo's "no tool support" warning.
