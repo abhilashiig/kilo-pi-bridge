@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Runs one task through the pi CLI and streams its work as readable lines.
 // Usage: pi-run.mjs [--model <provider/id|id>] [@file ...] [task]   (task may also come on stdin)
-// Env from the Kilo pi-bridge plugin: PI_KILO_MODEL (provider/id), PI_KILO_FILES (newline-separated paths).
+// Env from the Kilo pi-bridge plugin: PI_KILO_TASK (the user's message), PI_KILO_MODEL (provider/id),
+// PI_KILO_FILES (newline-separated paths).
 import { spawn, execFileSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 
@@ -68,7 +69,8 @@ async function main() {
     else if (argv[i].startsWith("@")) files.push(argv[i].slice(1));
     else words.push(argv[i]);
   }
-  let task = words.join(" ");
+  // The task: arguments, else the user's message from the Kilo plugin, else stdin.
+  let task = words.join(" ") || process.env.PI_KILO_TASK || "";
   if (!task && !process.stdin.isTTY) {
     for await (const chunk of process.stdin) task += chunk;
   }
