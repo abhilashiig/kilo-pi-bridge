@@ -154,7 +154,9 @@ function runPi(m: PiModel, sessionID: string, task: string, files: string[], thi
     const attach = files.filter((f) => existsSync(f) && statSync(f).isFile())
     if (!task) task = attach.length ? "See the attached file(s)." : "Hello"
     if (task.startsWith("@")) task = "Task: " + task // pi would read a leading @ as a file
-    const args = ["--mode", "json", "--provider", m.provider, "--model", m.id, "--session-id", sessionID]
+    const args = ["--mode", "json", "--provider", m.provider, "--model", m.id, "--session-id", sessionID,
+      // Without this, models guess their own identity (often "Claude").
+      "--append-system-prompt", `You are running on the model ${m.name} (${m.provider}/${m.id}).`]
     if (thinking) args.push("--thinking", thinking)
     args.push("--", ...attach.map((f) => "@" + f), task)
     const child = spawn("pi", args, { cwd, stdio: ["ignore", "pipe", "pipe"] })

@@ -29,6 +29,6 @@ args = open(f"{t}/args.log").read().splitlines()
 assert text.startswith("Done.") and "pi · 2 requests" in text, text
 assert "Thinking." in reasoning and "▶ read: a.txt" in reasoning, reasoning
 assert (tokens["input"], tokens["output"], tokens["cache"]["read"]) == (150, 30, 2100), tokens
-assert len(args) == 1 and "--session-id ses_" in args[0] and "Say hi" in args[0].split(" -- ")[-1], args  # kilo run quotes multi-word messages
+assert len(args) == 1 and "--session-id ses_" in args[0] and "running on the model m1 (fake/m1)" in args[0] and "Say hi" in args[0].split(" -- ")[-1], args  # kilo run quotes multi-word messages
 print("kilo-pi-bridge check ok")
 EOF
