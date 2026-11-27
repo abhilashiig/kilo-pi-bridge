@@ -73,3 +73,7 @@ reply, adding the summed usage at the end.
 ```
 
 Runs Kilo's CLI against a fake pi and checks the streamed reply, the summed usage and the session link.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
