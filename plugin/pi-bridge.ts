@@ -225,10 +225,12 @@ export const PiBridge: Plugin = async ({ directory }) => {
         npm: "@ai-sdk/openai-compatible",
         options: { baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: "pi", timeout: false },
         models: Object.fromEntries(models.map((m) => [keyOf(m, models), {
-          name: m.name,
+          // "Pi · " keeps them findable and distinct from the same models under their own provider.
+          name: `Pi · ${m.name}`,
           attachment: m.images,
           reasoning: m.thinking,
-          tool_call: false,
+          // pi brings its own tools and ignores Kilo's; true avoids Kilo's "no tool support" warning.
+          tool_call: true,
           limit: { context: m.context, output: m.output },
           cost: { input: m.cost.input, output: m.cost.output, cache_read: m.cost.cacheRead },
           modalities: { input: m.images ? ["text", "image"] : ["text"], output: ["text"] },
