@@ -42,6 +42,9 @@ git clone https://github.com/abhilashiig/kilo-pi-bridge.git ~/Projects/kilo-pi-b
 The script links `plugin/pi-bridge.ts` into `~/.config/kilo/plugin/`. Then reload VS Code
 (**Developer: Reload Window**).
 
+To turn off telemetry too, run `./install.sh --no-telemetry`. It sets VS Code's `telemetry.telemetryLevel` to
+`off` (Kilo follows it) and Kilo's own `experimental.openTelemetry` to `false`, backing up both files first.
+
 To update: `git pull`, then reload VS Code. To uninstall: `unlink ~/.config/kilo/plugin/pi-bridge.ts`.
 
 ## Use
