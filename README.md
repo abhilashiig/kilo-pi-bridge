@@ -78,7 +78,7 @@ To update a clone: `git pull`, then reload VS Code. To uninstall: `unlink ~/.con
 
 ## How it works
 
-The plugin runs a small OpenAI-compatible server on a random local port inside Kilo and registers it as the
+The plugin runs a small OpenAI Responses-format server on a random local port inside Kilo and registers it as the
 Pi provider. For each chat request, it starts `pi --mode json` with the selected model, the Kilo session ID
 as pi's session, and your message and files. It then translates pi's event stream into a streamed chat
 reply, adding the summed usage at the end.

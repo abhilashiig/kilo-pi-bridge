@@ -19,7 +19,7 @@ const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"]
 // Kilo's housekeeping agents: answered here, never sent to pi.
 const UTILITY = new Set(["title", "summary", "compaction"])
 
-const sessions = new Map<string, { task: string; files: string[] }>()
+const sessions = new Map<string, { task: string; files: string[]; variant?: string }>()
 
 function size(s: string) {
   const m = s.match(/^([\d.]+)([KM]?)$/)
@@ -67,32 +67,19 @@ function translator(now = () => Date.now()) {
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   let requests = 0, decodeMs = 0, decodeTokens = 0, firstDelta = 0
   let failed = ""
-  // Kilo keeps all reply text in one block, placed where text first appeared. So a message's text is held
-  // until pi either calls a tool (it was commentary: show it with the steps) or finishes (it's the answer).
-  let pending = "", toolInMessage = false
-  const step = (ev: any): { reasoning?: string; content?: string } => {
+  // `boundary` ends the current text block, so pi's next text starts a new block below its later steps.
+  const step = (ev: any): { reasoning?: string; content?: string; boundary?: boolean } => {
     const u = ev.assistantMessageEvent
     switch (ev.type) {
       case "message_update":
         if (u?.type?.endsWith("_delta") && !firstDelta) firstDelta = now()
-        if (u?.type === "text_delta") {
-          if (toolInMessage) return { reasoning: u.delta }
-          pending += u.delta
-          return {}
-        }
+        if (u?.type === "text_delta") return { content: u.delta }
         if (u?.type === "thinking_delta") return { reasoning: u.delta }
-        if (u?.type === "toolcall_start" && !toolInMessage) {
-          toolInMessage = true
-          const text = pending
-          pending = ""
-          return text ? { reasoning: "\n\n" + text } : {}
-        }
+        if (u?.type === "toolcall_start") return { boundary: true }
         return {}
       case "message_end": {
         const m = ev.message
         if (m?.role !== "assistant") return {}
-        const text = pending, commentary = toolInMessage || m.stopReason === "toolUse"
-        pending = ""; toolInMessage = false
         requests++
         const us = m.usage ?? {}
         usage.input += us.input ?? 0; usage.output += us.output ?? 0
@@ -101,10 +88,9 @@ function translator(now = () => Date.now()) {
         firstDelta = 0
         if (m.stopReason === "error" || m.stopReason === "aborted") {
           failed = m.errorMessage ?? m.stopReason
-          return { content: `${text}\n\n**pi ${m.stopReason}:** ${failed}` }
+          return { content: `\n\n**pi ${m.stopReason}:** ${failed}`, boundary: true }
         }
-        if (!text) return {}
-        return commentary ? { reasoning: "\n\n" + text } : { content: text }
+        return m.stopReason === "toolUse" ? { boundary: true } : {}
       }
       case "tool_execution_start": {
         const a = ev.args ?? {}
@@ -131,41 +117,79 @@ function translator(now = () => Date.now()) {
   }
   // Summed over the whole task, so Kilo's totals and cost match what pi used.
   const openaiUsage = () => ({
-    prompt_tokens: usage.input + usage.cacheRead + usage.cacheWrite,
-    completion_tokens: usage.output,
+    input_tokens: usage.input + usage.cacheRead + usage.cacheWrite,
+    input_tokens_details: { cached_tokens: usage.cacheRead },
+    output_tokens: usage.output,
+    output_tokens_details: { reasoning_tokens: 0 },
     total_tokens: usage.input + usage.cacheRead + usage.cacheWrite + usage.output,
-    prompt_tokens_details: { cached_tokens: usage.cacheRead },
   })
   return { step, footer, openaiUsage, failed: () => failed }
 }
 
-function sse(model: string, run: (send: (delta: object) => void) => Promise<object | undefined>, signal: AbortSignal) {
+type Out = { reasoning?: string; content?: string; boundary?: boolean }
+
+// OpenAI Responses-format stream. Unlike chat completions, a reply is a list of items that open and close, so
+// each run of pi's text becomes its own text block in Kilo, in order: the final answer streams live at the
+// bottom instead of being appended to the first text block above pi's later steps.
+function sse(model: string, run: (send: (o: Out) => void) => Promise<object | undefined>, signal: AbortSignal) {
   const enc = new TextEncoder()
-  const id = "chatcmpl-pi-" + Date.now()
+  const respId = "resp_pi" + Date.now()
+  let seq = 0, n = 0
+  let cur: { type: "reasoning" | "message"; id: string; index: number; text: string } | undefined
   return new Response(new ReadableStream({
     async start(ctrl) {
       const write = (s: string) => { try { ctrl.enqueue(enc.encode(s)) } catch {} }
-      const chunk = (delta: object, finish: string | null = null, usage?: object) =>
-        write(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model,
-          choices: [{ index: 0, delta, finish_reason: finish }], ...(usage ? { usage } : {}) })}\n\n`)
+      const emit = (type: string, data: object) =>
+        write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq++, ...data })}\n\n`)
+      const item = (c: NonNullable<typeof cur>) => c.type === "message"
+        ? { type: "message", id: c.id, status: "completed", role: "assistant",
+            content: [{ type: "output_text", text: c.text, annotations: [] }] }
+        : { type: "reasoning", id: c.id, summary: [{ type: "summary_text", text: c.text }], encrypted_content: null }
+      const close = () => {
+        if (!cur) return
+        emit("response.output_item.done", { output_index: cur.index, item: item(cur) })
+        cur = undefined
+      }
+      const add = (type: "reasoning" | "message", delta: string) => {
+        if (cur?.type !== type) {
+          close()
+          cur = { type, id: (type === "message" ? "msg_" : "rs_") + respId + "_" + n, index: n++, text: "" }
+          emit("response.output_item.added", { output_index: cur.index,
+            item: type === "message" ? { type, id: cur.id, status: "in_progress", role: "assistant", content: [] }
+              : { type, id: cur.id, summary: [], encrypted_content: null } })
+        }
+        cur.text += delta
+        if (type === "message") {
+          emit("response.output_text.delta", { item_id: cur.id, output_index: cur.index, content_index: 0, delta, logprobs: [] })
+        } else {
+          emit("response.reasoning_summary_text.delta", { item_id: cur.id, output_index: cur.index, summary_index: 0, delta })
+        }
+      }
+      const send = (o: Out) => {
+        if (o.reasoning) add("reasoning", o.reasoning)
+        if (o.content) add("message", o.content)
+        if (o.boundary && cur?.type === "message") close()
+      }
+      const created = Math.floor(Date.now() / 1000)
+      emit("response.created", { response: { id: respId, object: "response", created_at: created, model, status: "in_progress", output: [] } })
       const ping = setInterval(() => write(": ping\n\n"), 10_000) // keeps the stream alive while pi runs a long command
-      chunk({ role: "assistant", content: "" })
+      let usage: object | undefined
       try {
-        const usage = await run((d) => chunk(d))
-        chunk({}, "stop", usage)
+        usage = await run(send)
       } catch (e: any) {
-        chunk({ content: `\n\n**pi bridge error:** ${e?.message ?? e}` })
-        chunk({}, "stop")
+        send({ content: `\n\n**pi bridge error:** ${e?.message ?? e}` })
       }
       clearInterval(ping)
-      write("data: [DONE]\n\n")
+      close()
+      emit("response.completed", { response: { id: respId, object: "response", created_at: created, model, status: "completed",
+        incomplete_details: null, output: [], usage: usage ?? { input_tokens: 0, output_tokens: 0, total_tokens: 0 } } })
       if (!signal.aborted) ctrl.close()
     },
   }), { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } })
 }
 
 function runPi(m: PiModel, sessionID: string, task: string, files: string[], thinking: string | undefined,
-  cwd: string, signal: AbortSignal, send: (d: object) => void) {
+  cwd: string, signal: AbortSignal, send: (o: Out) => void) {
   return new Promise<object>((resolve, reject) => {
     const attach = files.filter((f) => existsSync(f) && statSync(f).isFile())
     if (!task) task = attach.length ? "See the attached file(s)." : "Hello"
@@ -191,9 +215,7 @@ function runPi(m: PiModel, sessionID: string, task: string, files: string[], thi
         if (!rec) continue
         let ev
         try { ev = JSON.parse(rec) } catch { continue }
-        const out = t.step(ev)
-        if (out.reasoning) send({ reasoning_content: out.reasoning })
-        if (out.content) send({ content: out.content })
+        send(t.step(ev))
       }
     })
     child.on("error", (e) => reject(new Error(`couldn't start pi: ${e.message}`)))
@@ -216,7 +238,7 @@ export const PiBridge: Plugin = async ({ directory }) => {
     async fetch(req: Request) {
       const path = new URL(req.url).pathname
       if (path.endsWith("/models")) return Response.json({ object: "list", data: [...byKey.keys()].map((id) => ({ id, object: "model" })) })
-      if (!path.endsWith("/chat/completions")) return new Response("not found", { status: 404 })
+      if (!path.endsWith("/responses")) return new Response("not found", { status: 404 })
       const body: any = await req.json()
       const session = req.headers.get("x-pi-session") ?? ""
       const agent = req.headers.get("x-pi-agent") ?? ""
@@ -227,7 +249,9 @@ export const PiBridge: Plugin = async ({ directory }) => {
         const text = !m ? `Model "${body.model}" isn't available in pi.` : short((s?.task ?? "").split("\n")[0], 60) || "pi"
         return sse(body.model, async (send) => { send({ content: text }); return undefined }, req.signal)
       }
-      const effort = body.reasoning_effort === "none" ? "off" : body.reasoning_effort
+      // Kilo's variant picker; the OpenAI SDK may drop reasoning.effort for model ids it doesn't know.
+      const level = s.variant ?? body.reasoning?.effort
+      const effort = level === "none" ? "off" : level
       return sse(body.model, (send) => runPi(m, session, s.task, s.files,
         LEVELS.includes(effort) ? effort : undefined, directory, req.signal, send), req.signal)
     },
@@ -240,7 +264,7 @@ export const PiBridge: Plugin = async ({ directory }) => {
       cfg.provider ??= {}
       cfg.provider[PROVIDER] = {
         name: "Pi",
-        npm: "@ai-sdk/openai-compatible",
+        npm: "@ai-sdk/openai",
         options: { baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: "pi", timeout: false },
         models: Object.fromEntries(models.map((m) => [keyOf(m, models), {
           // "Pi · " keeps them findable and distinct from the same models under their own provider.
@@ -270,7 +294,7 @@ export const PiBridge: Plugin = async ({ directory }) => {
         .map((p: any) => p.text)
         .join("\n")
         .trim()
-      sessions.set(input.sessionID, { task, files })
+      sessions.set(input.sessionID, { task, files, variant: input.variant })
     },
     "chat.headers": async (input, output) => {
       if (input.model.providerID !== PROVIDER) return
