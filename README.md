@@ -49,8 +49,13 @@ git clone https://github.com/abhilashiig/kilo-pi-bridge.git ~/Projects/kilo-pi-b
 ~/Projects/kilo-pi-bridge/install.sh
 ```
 
-To turn off telemetry too, add `--no-telemetry`: `curl -fsSL … | sh -s -- --no-telemetry`, or
-`./install.sh --no-telemetry`. It sets VS Code's `telemetry.telemetryLevel` to `off` (Kilo follows it) and
+To turn off telemetry too:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/abhilashiig/kilo-pi-bridge/main/install.sh | sh -s -- --no-telemetry
+```
+
+From a clone, run `./install.sh --no-telemetry` instead. It sets VS Code's `telemetry.telemetryLevel` to `off` (Kilo follows it) and
 Kilo's own `experimental.openTelemetry` to `false`, backing up both files first.
 
 To update a clone: `git pull`, then reload VS Code. To uninstall: `unlink ~/.config/kilo/plugin/pi-bridge.ts`.
