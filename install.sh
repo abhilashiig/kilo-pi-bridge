@@ -2,7 +2,7 @@
 # Links the plugin into Kilo's config, so edits here take effect after a VS Code reload.
 set -e
 # Run from a checkout, or piped from curl: then clone (or update) the repo and link from there.
-if [ -f "$(dirname "$0")/plugin/pi-bridge.ts" ]; then
+if [ -f "$0" ] && [ -f "$(dirname "$0")/plugin/pi-bridge.ts" ]; then  # piped: $0 is "sh", not a file
   cd "$(dirname "$0")"
 else
   command -v git >/dev/null || { echo "git is required"; exit 1; }
