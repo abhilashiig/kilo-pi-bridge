@@ -15,8 +15,9 @@ The plugin adds a **Pi** provider to Kilo. Every model pi knows appears in Kilo'
 
 - **Your message goes to pi as you typed it,** with attached files and images. Pasted images are saved to a
   temporary folder and passed as files.
-- **pi's work streams live as Kilo's reply.** Thinking and each step (`▶ read: …`, `▶ bash: …` with the
-  output's last lines) appear in Kilo's Reasoning block, and pi's answer appears as the message.
+- **pi's work streams live as Kilo's reply, in order.** Thinking and each step (`▶ read: …`, `▶ bash: …` with
+  the output's last lines) appear in Reasoning blocks, pi's short comments between steps appear as text, and
+  pi's answer streams in at the bottom.
 - **pi remembers the conversation.** Each Kilo chat is its own pi session, so follow-ups work.
 - **Kilo's thinking picker sets pi's thinking level** (off, minimal, low, medium, high, xhigh).
 - **Kilo's token and cost stats show what pi used,** summed over every request pi made for the task.
@@ -31,6 +32,7 @@ Kilo's agents, tools and approval settings don't apply to it.
 
 - VS Code with Kilo Code 7.x
 - pi installed and on `PATH`, with at least one model set up: `pi --list-models` should list it
+- `git`, for the curl install
 
 ## Install
 
@@ -59,12 +61,16 @@ curl -fsSL https://raw.githubusercontent.com/abhilashiig/kilo-pi-bridge/main/ins
 From a clone, run `./install.sh --no-telemetry` instead. It sets VS Code's `telemetry.telemetryLevel` to `off` (Kilo follows it) and
 Kilo's own `experimental.openTelemetry` to `false`, backing up both files first.
 
-To update a clone: `git pull`, then reload VS Code. To uninstall: `unlink ~/.config/kilo/plugin/pi-bridge.ts`.
+To update a clone: `git pull`, then reload VS Code.
+
+To uninstall: `unlink ~/.config/kilo/plugin/pi-bridge.ts`, then delete the clone
+(`~/.local/share/kilo-pi-bridge` for the curl install) and reload VS Code.
 
 ## Use
 
 1. Open Kilo's model picker and search **Pi ·**.
-2. Pick a model, e.g. **Pi · Qwen3.8 Flash(blazux-vLLM)**. The agent (Code, Ask…) doesn't matter.
+2. Pick a model, e.g. **Pi · Qwen3.8 Flash(blazux-vLLM)**. When pi has more than one provider, names end
+   with the provider, e.g. **Pi · Qwen3.6 35B-A3B (openrouter)**. The agent (Code, Ask…) doesn't matter.
 3. Chat as usual.
 
 ## Good to know
@@ -79,10 +85,17 @@ To update a clone: `git pull`, then reload VS Code. To uninstall: `unlink ~/.con
 
 ## How it works
 
-The plugin runs a small OpenAI Responses-format server on a random local port inside Kilo and registers it as the
-Pi provider. For each chat request, it starts `pi --mode json` with the selected model, the Kilo session ID
-as pi's session, and your message and files. It then translates pi's event stream into a streamed chat
-reply, adding the summed usage at the end.
+The plugin runs a small server on a random local port inside Kilo and registers it as the Pi provider. For
+each chat request, it starts `pi --mode json` with the selected model, the Kilo session ID as pi's session,
+and your message and files. It then translates pi's event stream into a streamed reply, adding the summed
+usage at the end.
+
+The server speaks the OpenAI Responses format rather than chat completions. Responses are made of separate
+blocks that open and close, so each run of pi's text becomes its own block and the answer lands below pi's
+steps. With chat completions, all text joins one block placed where pi first wrote something.
+
+Kilo's title, summary and compaction requests skip the agent: they go to the chat's model in one plain
+`pi -p` call with no tools, session or project files, and thinking off.
 
 ## Check
 
@@ -90,7 +103,8 @@ reply, adding the summed usage at the end.
 ./check.sh
 ```
 
-Runs Kilo's CLI against a fake pi and checks the streamed reply, the summed usage and the session link.
+Runs Kilo's CLI against a fake pi and checks the order of the reply's blocks (the answer last, once), the
+summed usage, the thinking level and the session link.
 
 ## License
 
