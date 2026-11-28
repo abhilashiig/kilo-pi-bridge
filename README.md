@@ -35,17 +35,25 @@ Kilo's agents, tools and approval settings don't apply to it.
 ## Install
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/abhilashiig/kilo-pi-bridge/main/install.sh | sh
+```
+
+This clones the repo to `~/.local/share/kilo-pi-bridge` (set `KILO_PI_BRIDGE_DIR` to change it) and links
+`plugin/pi-bridge.ts` into `~/.config/kilo/plugin/`. Then reload VS Code (**Developer: Reload Window**).
+Running the same command again updates it.
+
+Or from a clone you keep yourself:
+
+```sh
 git clone https://github.com/abhilashiig/kilo-pi-bridge.git ~/Projects/kilo-pi-bridge
 ~/Projects/kilo-pi-bridge/install.sh
 ```
 
-The script links `plugin/pi-bridge.ts` into `~/.config/kilo/plugin/`. Then reload VS Code
-(**Developer: Reload Window**).
+To turn off telemetry too, add `--no-telemetry`: `curl -fsSL … | sh -s -- --no-telemetry`, or
+`./install.sh --no-telemetry`. It sets VS Code's `telemetry.telemetryLevel` to `off` (Kilo follows it) and
+Kilo's own `experimental.openTelemetry` to `false`, backing up both files first.
 
-To turn off telemetry too, run `./install.sh --no-telemetry`. It sets VS Code's `telemetry.telemetryLevel` to
-`off` (Kilo follows it) and Kilo's own `experimental.openTelemetry` to `false`, backing up both files first.
-
-To update: `git pull`, then reload VS Code. To uninstall: `unlink ~/.config/kilo/plugin/pi-bridge.ts`.
+To update a clone: `git pull`, then reload VS Code. To uninstall: `unlink ~/.config/kilo/plugin/pi-bridge.ts`.
 
 ## Use
 

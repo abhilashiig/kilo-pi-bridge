@@ -1,7 +1,16 @@
 #!/bin/sh
 # Links the plugin into Kilo's config, so edits here take effect after a VS Code reload.
 set -e
-cd "$(dirname "$0")"
+# Run from a checkout, or piped from curl: then clone (or update) the repo and link from there.
+if [ -f "$(dirname "$0")/plugin/pi-bridge.ts" ]; then
+  cd "$(dirname "$0")"
+else
+  command -v git >/dev/null || { echo "git is required"; exit 1; }
+  DIR="${KILO_PI_BRIDGE_DIR:-$HOME/.local/share/kilo-pi-bridge}"
+  if [ -d "$DIR/.git" ]; then git -C "$DIR" pull -q --ff-only; else git clone -q https://github.com/abhilashiig/kilo-pi-bridge.git "$DIR"; fi
+  echo "kilo-pi-bridge in $DIR"
+  cd "$DIR"
+fi
 K="${KILO_CONFIG_DIR:-$HOME/.config/kilo}"
 mkdir -p "$K/plugin"
 ln -sfn "$PWD/plugin/pi-bridge.ts" "$K/plugin/pi-bridge.ts"
