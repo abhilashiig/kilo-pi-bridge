@@ -49,7 +49,8 @@ git clone https://github.com/abhilashiig/kilo-pi-bridge.git ~/Projects/kilo-pi-b
 ~/Projects/kilo-pi-bridge/install.sh
 ```
 
-To turn off telemetry too:
+kilo-pi-bridge collects nothing and sends nothing anywhere: it only talks to pi on your computer. Kilo Code
+and VS Code do send usage telemetry, and the installer can turn theirs off:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/abhilashiig/kilo-pi-bridge/main/install.sh | sh -s -- --no-telemetry
