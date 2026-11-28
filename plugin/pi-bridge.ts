@@ -16,10 +16,10 @@ type PiModel = {
 
 const PROVIDER = "pi"
 const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"]
-// Kilo's housekeeping agents: answered here, never sent to pi.
+// Kilo's housekeeping agents: one plain model call through pi, not an agent run.
 const UTILITY = new Set(["title", "summary", "compaction"])
 
-const sessions = new Map<string, { task: string; files: string[]; variant?: string }>()
+const sessions = new Map<string, { task: string; files: string[]; variant?: string; model?: string }>()
 
 function size(s: string) {
   const m = s.match(/^([\d.]+)([KM]?)$/)
@@ -188,6 +188,38 @@ function sse(model: string, run: (send: (o: Out) => void) => Promise<object | un
   }), { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } })
 }
 
+// Responses-format request body → system text and a plain transcript.
+function flatten(body: any) {
+  const text = (c: any) => typeof c === "string" ? c : (c ?? []).map((x: any) => x.text ?? "").join("")
+  const system: string[] = body.instructions ? [body.instructions] : []
+  const turns: string[] = []
+  for (const it of body.input ?? []) {
+    if (it.role === "system" || it.role === "developer") system.push(text(it.content))
+    else if (it.role) turns.push(`${it.role === "assistant" ? "Assistant" : "User"}: ${text(it.content)}`)
+  }
+  return { system: system.join("\n\n"), prompt: turns.join("\n\n") }
+}
+
+// Titles, summaries and compaction: one request to the model, with no tools, session or project context.
+function runPlain(m: PiModel, body: any, cwd: string, signal: AbortSignal, send: (o: Out) => void) {
+  return new Promise<undefined>((resolve, reject) => {
+    const { system, prompt } = flatten(body)
+    const args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-prompt-templates",
+      "--no-context-files", "--no-mcp", "--provider", m.provider, "--model", m.id]
+    if (m.thinking) args.push("--thinking", "off")
+    if (system) args.push("--system-prompt", system)
+    args.push("--", prompt || "Hello")
+    const child = spawn("pi", args, { cwd, stdio: ["ignore", "pipe", "pipe"] })
+    signal.addEventListener("abort", () => child.kill("SIGTERM"))
+    let out = "", err = ""
+    child.stdout.setEncoding("utf8").on("data", (s) => { out += s })
+    child.stderr.setEncoding("utf8").on("data", (s) => { err = (err + s).slice(-1000) })
+    child.on("error", (e) => reject(new Error(`couldn't start pi: ${e.message}`)))
+    child.on("close", (code) => code ? reject(new Error(short(err, 500) || `pi exited with code ${code}`))
+      : (send({ content: out.trim() }), resolve(undefined)))
+  })
+}
+
 function runPi(m: PiModel, sessionID: string, task: string, files: string[], thinking: string | undefined,
   cwd: string, signal: AbortSignal, send: (o: Out) => void) {
   return new Promise<object>((resolve, reject) => {
@@ -244,11 +276,14 @@ export const PiBridge: Plugin = async ({ directory }) => {
       const agent = req.headers.get("x-pi-agent") ?? ""
       const s = sessions.get(session)
       const m = byKey.get(body.model)
-      if (!s || !m || UTILITY.has(agent)) {
-        // Titles and summaries: the first line of the message is enough, and costs nothing.
-        const text = !m ? `Model "${body.model}" isn't available in pi.` : short((s?.task ?? "").split("\n")[0], 60) || "pi"
-        return sse(body.model, async (send) => { send({ content: text }); return undefined }, req.signal)
+      if (!m) return sse(body.model, async (send) => { send({ content: `Model "${body.model}" isn't available in pi.` }); return undefined }, req.signal)
+      if (UTILITY.has(agent)) {
+        // Kilo may pick a "small" model for these; use the model the chat is on (title requests use "title-<id>").
+        const chat = sessions.get(session.replace(/^title-/, ""))?.model
+        const use = (chat && byKey.get(chat)) || m
+        return sse(use.id, (send) => runPlain(use, body, directory, req.signal, send), req.signal)
       }
+      if (!s) return sse(body.model, async (send) => { send({ content: "pi bridge: this message wasn't recorded; send it again." }); return undefined }, req.signal)
       // Kilo's variant picker; the OpenAI SDK may drop reasoning.effort for model ids it doesn't know.
       const level = s.variant ?? body.reasoning?.effort
       const effort = level === "none" ? "off" : level
@@ -294,7 +329,8 @@ export const PiBridge: Plugin = async ({ directory }) => {
         .map((p: any) => p.text)
         .join("\n")
         .trim()
-      sessions.set(input.sessionID, { task, files, variant: input.variant })
+      sessions.set(input.sessionID, { task, files, variant: input.variant,
+        model: input.model?.providerID === PROVIDER ? input.model.modelID : undefined })
     },
     "chat.headers": async (input, output) => {
       if (input.model.providerID !== PROVIDER) return

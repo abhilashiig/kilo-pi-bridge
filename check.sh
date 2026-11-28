@@ -8,6 +8,7 @@ mkdir -p "$T/bin" "$T/proj"
 cat > "$T/bin/pi" <<'EOF'
 #!/bin/sh
 if [ "$1" = "--list-models" ]; then echo "provider model context max-out thinking images"; echo "fake m1 100K 8K yes yes"; exit 0; fi
+if [ "$1" = "-p" ]; then echo "$@" >> "$(dirname "$0")/../plain.log"; echo "Overview grid fix"; exit 0; fi
 echo "$@" >> "$(dirname "$0")/../args.log"
 echo '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"Thinking."}}'
 echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Let me look."}}'

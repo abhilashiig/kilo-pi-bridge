@@ -74,7 +74,8 @@ To update a clone: `git pull`, then reload VS Code. To uninstall: `unlink ~/.con
 - **Kilo's t/s:** Kilo counts the whole task, including time pi spends running commands, so its figure is
   low on long tasks. Use the speed on the reply's last line instead.
 - **New pi models** show up after a VS Code reload. The list is read from pi when Kilo starts.
-- **Chat titles** come from the first line of your message, so pi isn't run just to name a chat.
+- **Chat titles** come from the chat's own model, in one quick call with no tools or project context. Kilo
+  waits to name a chat until your second message, or a first message of 200+ characters.
 
 ## How it works
 
